@@ -1,6 +1,18 @@
 const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
-const API_URL = "https://767f-2405-201-100f-310a-c1d7-2cd1-e2d7-9a0e.ngrok-free.app/api/brain";
-// --- HELPER FUNCTIONS ---
+const API_URL = "http://127.0.0.1:5000/api/brain";
+
+// NOTE: this file assumes chess.js is loaded on the page BEFORE this script,
+// and that it's the classic 0.x API (in_checkmate, in_draw, game_over, etc.
+// — the version most drag-and-drop chess.js tutorials/CDNs ship). If you're
+// on chess.js v1.x, the method names are camelCase instead (isCheckmate(),
+// isDraw(), isGameOver(), isStalemate(), isThreefoldRepetition(),
+// isInsufficientMaterial()) — swap them in main.methods.after_move.
+
+// --- COORDINATE HELPERS ---
+// Your grid uses "file_rank" (1_1 = a1 ... 8_8 = h8). chess.js speaks
+// algebraic ("a1".."h8"). These two functions are the only translation
+// layer needed now — everything else (legality, castling, en passant,
+// promotion, checkmate/draw) is handled by chess.js itself.
 function coordsToAlg(coords) {
     let parts = coords.split("_");
     let file = String.fromCharCode(96 + parseInt(parts[0])); // 1 -> 'a'
@@ -14,148 +26,67 @@ function algToCoords(alg) {
     return file + "_" + rank;
 }
 
-// FIX (#5/#6): now accepts an en-passant target square, and castling rights
-// also check that the relevant rook hasn't been captured.
-function generateFen(pieces, turn, enPassantTarget) {
-    let fen = "";
-    const pieceMap = {
-        "w_pawn": "P", "w_knight": "N", "w_bishop": "B", "w_rook": "R", "w_queen": "Q", "w_king": "K",
-        "b_pawn": "p", "b_knight": "n", "b_bishop": "b", "b_rook": "r", "b_queen": "q", "b_king": "k"
-    };
-
-    for (let y = 8; y >= 1; y--) {
-        let emptyCount = 0;
-        for (let x = 1; x <= 8; x++) {
-            let pos = x + "_" + y;
-            let found = Object.values(pieces).find(p => p.position === pos && !p.captured);
-
-            if (found) {
-                if (emptyCount > 0) { fen += emptyCount; emptyCount = 0; }
-                fen += pieceMap[found.type];
-            } else {
-                emptyCount++;
-            }
-        }
-        if (emptyCount > 0) fen += emptyCount;
-        if (y > 1) fen += "/";
-    }
-
-    let activeColor = turn === "w" ? "w" : "b";
-    let castling = "";
-    if (!pieces["w_king"].moved) {
-        if (!pieces["w_rook2"].moved && !pieces["w_rook2"].captured) castling += "K";
-        if (!pieces["w_rook1"].moved && !pieces["w_rook1"].captured) castling += "Q";
-    }
-    if (!pieces["b_king"].moved) {
-        if (!pieces["b_rook2"].moved && !pieces["b_rook2"].captured) castling += "k";
-        if (!pieces["b_rook1"].moved && !pieces["b_rook1"].captured) castling += "q";
-    }
-    if (castling === "") castling = "-";
-
-    let ep = enPassantTarget || "-";
-
-    return `${fen} ${activeColor} ${castling} ${ep} 0 1`;
-}
+// Unicode glyphs for each color/piece-type, keyed the same way chess.js
+// reports them: color is 'w'/'b', type is 'p','n','b','r','q','k'.
+const PIECE_IMG = {
+    w: { k: "&#9812;", q: "&#9813;", r: "&#9814;", b: "&#9815;", n: "&#9816;", p: "&#9817;" },
+    b: { k: "&#9818;", q: "&#9819;", r: "&#9820;", b: "&#9821;", n: "&#9822;", p: "&#9823;" }
+};
 
 // --- MAIN GAME ENGINE ---
 let main = {
     variables: {
-        turn: "w",
-        selectedpiece: "",
-        highlighted: [],
+        selectedpiece: "",       // DOM coord id of the currently selected square, or ""
+        highlighted: [],         // list of DOM coord ids currently highlighted as legal targets
+        legalMovesMap: {},       // coordId -> verbose chess.js move object, for the currently selected piece
         ai_active: false,
-        lastPawnDoubleMove: null, // FIX (#5): coords of a pawn that just moved two squares, for en passant
-        legalMovesMap: {},        // FIX (#4/#5): destination coords -> chess.js verbose move (flags, promotion, etc.)
-        pieces: {
-            w_king: { position: "5_1", img: "&#9812;", captured: false, moved: false, type: "w_king" },
-            w_queen: { position: "4_1", img: "&#9813;", captured: false, moved: false, type: "w_queen" },
-            w_bishop1: { position: "3_1", img: "&#9815;", captured: false, moved: false, type: "w_bishop" },
-            w_bishop2: { position: "6_1", img: "&#9815;", captured: false, moved: false, type: "w_bishop" },
-            w_knight1: { position: "2_1", img: "&#9816;", captured: false, moved: false, type: "w_knight" },
-            w_knight2: { position: "7_1", img: "&#9816;", captured: false, moved: false, type: "w_knight" },
-            w_rook1: { position: "1_1", img: "&#9814;", captured: false, moved: false, type: "w_rook" },
-            w_rook2: { position: "8_1", img: "&#9814;", captured: false, moved: false, type: "w_rook" },
-            w_pawn1: { position: "1_2", img: "&#9817;", captured: false, type: "w_pawn", moved: false },
-            w_pawn2: { position: "2_2", img: "&#9817;", captured: false, type: "w_pawn", moved: false },
-            w_pawn3: { position: "3_2", img: "&#9817;", captured: false, type: "w_pawn", moved: false },
-            w_pawn4: { position: "4_2", img: "&#9817;", captured: false, type: "w_pawn", moved: false },
-            w_pawn5: { position: "5_2", img: "&#9817;", captured: false, type: "w_pawn", moved: false },
-            w_pawn6: { position: "6_2", img: "&#9817;", captured: false, type: "w_pawn", moved: false },
-            w_pawn7: { position: "7_2", img: "&#9817;", captured: false, type: "w_pawn", moved: false },
-            w_pawn8: { position: "8_2", img: "&#9817;", captured: false, type: "w_pawn", moved: false },
-
-            b_king: { position: "5_8", img: "&#9818;", captured: false, moved: false, type: "b_king" },
-            b_queen: { position: "4_8", img: "&#9819;", captured: false, moved: false, type: "b_queen" },
-            b_bishop1: { position: "3_8", img: "&#9821;", captured: false, moved: false, type: "b_bishop" },
-            b_bishop2: { position: "6_8", img: "&#9821;", captured: false, moved: false, type: "b_bishop" },
-            b_knight1: { position: "2_8", img: "&#9822;", captured: false, moved: false, type: "b_knight" },
-            b_knight2: { position: "7_8", img: "&#9822;", captured: false, moved: false, type: "b_knight" },
-            b_rook1: { position: "1_8", img: "&#9820;", captured: false, moved: false, type: "b_rook" },
-            b_rook2: { position: "8_8", img: "&#9820;", captured: false, moved: false, type: "b_rook" },
-            b_pawn1: { position: "1_7", img: "&#9823;", captured: false, type: "b_pawn", moved: false },
-            b_pawn2: { position: "2_7", img: "&#9823;", captured: false, type: "b_pawn", moved: false },
-            b_pawn3: { position: "3_7", img: "&#9823;", captured: false, type: "b_pawn", moved: false },
-            b_pawn4: { position: "4_7", img: "&#9823;", captured: false, type: "b_pawn", moved: false },
-            b_pawn5: { position: "5_7", img: "&#9823;", captured: false, type: "b_pawn", moved: false },
-            b_pawn6: { position: "6_7", img: "&#9823;", captured: false, type: "b_pawn", moved: false },
-            b_pawn7: { position: "7_7", img: "&#9823;", captured: false, type: "b_pawn", moved: false },
-            b_pawn8: { position: "8_7", img: "&#9823;", captured: false, type: "b_pawn", moved: false },
-        },
+        game: new Chess(),       // <-- the single source of truth for all board state now
     },
 
     methods: {
-        gamesetup: function () {
-            $(".gamecell").attr("chess", "null");
-            for (let gamepiece in main.variables.pieces) {
-                $("#" + main.variables.pieces[gamepiece].position).html(
-                    `<span class="piece" draggable="true" style="cursor: grab; display: block; width: 100%; height: 100%; font-size: 3rem; text-align: center;">${main.variables.pieces[gamepiece].img}</span>`
-                );
-                $("#" + main.variables.pieces[gamepiece].position).attr("chess", gamepiece);
+        pieceHtml: function (img) {
+            return `<span class="piece" draggable="true" style="cursor: grab; display: block; width: 100%; height: 100%; font-size: 3rem; text-align: center;">${img}</span>`;
+        },
+
+        // Repaints every square from chess.js's board state. Because chess.js
+        // owns castling, en passant, and promotion internally, this single
+        // function is enough to keep the DOM correct after ANY move type —
+        // no more separate castling/en-passant/promotion branches needed.
+        renderBoard: function () {
+            $(".gamecell").html("").attr("chess", "null");
+            let boardState = main.variables.game.board(); // 8x8, row 0 = rank 8, col 0 = file a
+            for (let i = 0; i < 8; i++) {
+                for (let j = 0; j < 8; j++) {
+                    let sq = boardState[i][j];
+                    if (!sq) continue;
+                    let rank = 8 - i;
+                    let file = j + 1;
+                    let coordId = file + "_" + rank;
+                    let img = PIECE_IMG[sq.color][sq.type];
+                    $("#" + coordId).html(main.methods.pieceHtml(img));
+                    // "chess" attribute now just encodes color+type, e.g. "wp", "bk".
+                    // If any other code on the page reads this attribute expecting the
+                    // old unique keys (e.g. "w_pawn3"), it will need updating too.
+                    $("#" + coordId).attr("chess", sq.color + sq.type);
+                }
             }
         },
 
-        // FIX (#5): converts the coords of a pawn that just double-moved into
-        // the algebraic en-passant target square (the square it "jumped over").
-        enPassantSquare: function (coords) {
-            let parts = coords.split("_");
-            let file = parseInt(parts[0]);
-            let rank = parseInt(parts[1]);
-            let targetRank = rank === 4 ? 3 : 6; // white lands on rank4 -> target rank3, black lands on rank5 -> target rank6
-            return String.fromCharCode(96 + file) + targetRank;
+        gamesetup: function () {
+            main.variables.game = new Chess();
+            main.methods.renderBoard();
+            $("#turn").html("White to Move");
         },
 
-        // FIX (#4): promotes a pawn to a queen (auto-queen). Swap this out for
-        // a piece-choice prompt later if you want under/side promotions.
-        promotePawn: function (pieceKey) {
-            let piece = main.variables.pieces[pieceKey];
-            let color = piece.type.slice(0, 1); // "w" or "b"
-            piece.type = color + "_queen";
-            piece.img = color === "w" ? "&#9813;" : "&#9819;";
-        },
-
-        moveoptions: function (selectedpiece) {
-            // Clear old highlights
+        moveoptions: function (coordId) {
             if (main.variables.highlighted.length != 0) {
                 main.methods.togglehighlight(main.variables.highlighted);
             }
 
-            let startCoords = main.variables.pieces[selectedpiece].position;
-            let startAlg = coordsToAlg(startCoords);
+            let startAlg = coordsToAlg(coordId);
+            // LET CHESS.JS DO ALL THE HARD WORK (pins, checks, castling, en passant)
+            let moves = main.variables.game.moves({ square: startAlg, verbose: true });
 
-            // FIX (#5): feed the en-passant target square into the FEN so
-            // chess.js can actually offer en passant as a legal move.
-            let enPassantAlg = main.variables.lastPawnDoubleMove
-                ? main.methods.enPassantSquare(main.variables.lastPawnDoubleMove)
-                : null;
-            let currentFen = generateFen(main.variables.pieces, main.variables.turn, enPassantAlg);
-
-            // LET CHESS.JS DO ALL THE HARD WORK (Pins, Checks, Castling, En Passant!)
-            let game = new Chess(currentFen);
-            let moves = game.moves({ square: startAlg, verbose: true });
-
-            // Convert standard chess squares back to your HTML grid IDs, and
-            // keep the verbose move info (flags/promotion) so execute_action
-            // knows when it's handling something special.
             let options = [];
             let moveMap = {};
             moves.forEach(function (m) {
@@ -169,13 +100,13 @@ let main = {
             main.methods.togglehighlight(options);
         },
 
-        animate_move: function (startId, endId, pieceImg, callback) {
+        animate_move: function (startId, endId, pieceHtmlStr, callback) {
             let $start = $("#" + startId);
             let $end = $("#" + endId);
             let startPos = $start.offset();
             let endPos = $end.offset();
 
-            let $ghost = $('<div class="moving-piece">' + pieceImg + "</div>");
+            let $ghost = $('<div class="moving-piece">' + pieceHtmlStr + "</div>");
             $ghost.css({
                 position: "absolute",
                 top: startPos.top,
@@ -193,80 +124,81 @@ let main = {
             });
         },
 
-        // FIX (#4): now accepts a `promote` flag and updates the piece's
-        // type/img (and therefore the DOM) after landing.
-        capture: function (target, promote) {
-            let selectedpiece = {
-                name: $("#" + main.variables.selectedpiece).attr("chess"),
-                id: main.variables.selectedpiece,
-            };
+        // Replaces the old execute_action's castling/en-passant/promotion
+        // branches entirely. game.move({from, to}) already:
+        //  - rejects the move if illegal (pins, checks, etc.)
+        //  - moves the rook automatically on castling
+        //  - removes the captured pawn automatically on en passant
+        //  - promotes automatically when promotion is specified
+        // We just animate the moving piece, then repaint from chess.js state.
+        execute_action: function (fromCoordId, toCoordId) {
+            let fromAlg = coordsToAlg(fromCoordId);
+            let toAlg = coordsToAlg(toCoordId);
 
-            let rawImg = main.variables.pieces[selectedpiece.name].img;
-            let pieceHtml = `<span class="piece" draggable="true" style="cursor: grab; display: block; width: 100%; height: 100%; font-size: 3rem; text-align: center;">${rawImg}</span>`;
+            let pieceCode = $("#" + fromCoordId).attr("chess"); // e.g. "wp"
+            let pieceImg = (pieceCode && pieceCode !== "null")
+                ? PIECE_IMG[pieceCode[0]][pieceCode[1]]
+                : "";
 
-            main.variables.pieces[target.name].captured = true;
-            $("#" + selectedpiece.id).html("");
-            $("#" + selectedpiece.id).attr("chess", "null");
+            let moveResult = main.variables.game.move({ from: fromAlg, to: toAlg, promotion: "q" });
+            if (moveResult === null) {
+                console.warn("Illegal move rejected by chess.js:", fromAlg, "->", toAlg);
+                return;
+            }
 
-            main.methods.animate_move(selectedpiece.id, target.id, pieceHtml, function () {
-                main.variables.pieces[selectedpiece.name].position = target.id;
-                main.variables.pieces[selectedpiece.name].moved = true;
-                main.variables.pieces[target.name].captured = true;
+            main.methods.togglehighlight(main.variables.highlighted);
+            main.variables.highlighted.length = 0;
+            main.variables.selectedpiece = "";
 
-                if (promote) {
-                    main.methods.promotePawn(selectedpiece.name);
-                }
-
-                let finalImg = main.variables.pieces[selectedpiece.name].img;
-                let finalHtml = `<span class="piece" draggable="true" style="cursor: grab; display: block; width: 100%; height: 100%; font-size: 3rem; text-align: center;">${finalImg}</span>`;
-                $("#" + target.id).html(finalHtml);
-                $("#" + target.id).attr("chess", selectedpiece.name);
-            });
-
-            // FIX (#2): win condition is now symmetric for both kings.
-            if (target.name === "w_king") { alert("Black Wins!"); location.reload(); return; }
-            if (target.name === "b_king") { alert("White Wins!"); location.reload(); return; }
-        },
-
-        // FIX (#4): now accepts a `promote` flag, same as capture().
-        move: function (target, promote) {
-            let selectedpiece = $("#" + main.variables.selectedpiece).attr("chess");
-            let startId = main.variables.selectedpiece;
-
-            let rawImg = main.variables.pieces[selectedpiece].img;
-            let pieceHtml = `<span class="piece" draggable="true" style="cursor: grab; display: block; width: 100%; height: 100%; font-size: 3rem; text-align: center;">${rawImg}</span>`;
-
-            $("#" + main.variables.selectedpiece).html("");
-            $("#" + main.variables.selectedpiece).attr("chess", "null");
-
-            main.methods.animate_move(startId, target.id, pieceHtml, function () {
-                main.variables.pieces[selectedpiece].position = target.id;
-                main.variables.pieces[selectedpiece].moved = true;
-
-                if (promote) {
-                    main.methods.promotePawn(selectedpiece);
-                }
-
-                let finalImg = main.variables.pieces[selectedpiece].img;
-                let finalHtml = `<span class="piece" draggable="true" style="cursor: grab; display: block; width: 100%; height: 100%; font-size: 3rem; text-align: center;">${finalImg}</span>`;
-                $("#" + target.id).html(finalHtml);
-                $("#" + target.id).attr("chess", selectedpiece);
+            main.methods.animate_move(fromCoordId, toCoordId, main.methods.pieceHtml(pieceImg), function () {
+                main.methods.renderBoard();
+                main.methods.after_move();
             });
         },
 
-        // FIX (#3): AI moves now go through execute_action (same as human
-        // moves) instead of duplicating move/capture/endturn logic, so
-        // castling, en passant, and promotion all work correctly for the AI.
+        // Centralized post-move logic: update turn label, check for game
+        // over (checkmate/stalemate/draw — all handled by chess.js), and
+        // hand off to the AI when it's Black's turn.
+        after_move: function () {
+            let game = main.variables.game;
+
+            if (game.game_over()) {
+                if (game.in_checkmate()) {
+                    let winner = game.turn() === "w" ? "Black" : "White";
+                    alert(winner + " Wins by Checkmate!");
+                } else if (game.in_stalemate()) {
+                    alert("Draw by Stalemate!");
+                } else if (game.in_threefold_repetition()) {
+                    alert("Draw by Threefold Repetition!");
+                } else if (game.insufficient_material()) {
+                    alert("Draw by Insufficient Material!");
+                } else {
+                    alert("Draw!");
+                }
+                return;
+            }
+
+            $("#turn").html(game.turn() === "w" ? "White to Move" : "Black to Move");
+
+            if (game.turn() === "b") {
+                let ai_enabled = $("#ai_toggle").is(":checked");
+                main.variables.ai_active = ai_enabled;
+                if (ai_enabled) {
+                    setTimeout(function () { main.methods.call_ai(); }, 600);
+                    return;
+                }
+            }
+
+            $("#turn").addClass("turnhighlight");
+            window.setTimeout(function () { $("#turn").removeClass("turnhighlight"); }, 1000);
+        },
+
         call_ai: function () {
             $("#turn").html("AI is thinking...");
 
-            let enPassantAlg = main.variables.lastPawnDoubleMove
-                ? main.methods.enPassantSquare(main.variables.lastPawnDoubleMove)
-                : null;
-            let currentFen = generateFen(main.variables.pieces, main.variables.turn, enPassantAlg);
             let payload = {
-                fen: currentFen,
-                num_simulations: 200
+                fen: main.variables.game.fen(), // chess.js already tracks castling rights / en passant / move counters
+                num_simulations: 800
             };
 
             fetch(API_URL, {
@@ -276,56 +208,24 @@ let main = {
             })
             .then((response) => response.json())
             .then((data) => {
-                if (data.winner === "white") { alert("White Wins!"); return; }
+                if (data.winner) {
+                    let label = data.winner === "draw" ? "Draw!" : (data.winner === "white" ? "White Wins!" : "Black Wins!");
+                    alert(label);
+                    return;
+                }
                 if (data.error) { console.log("Game Over or Error:", data.error); return; }
 
-                let from_id = data.from;
-                let to_id = data.to;
-                let piece_name = $("#" + from_id).attr("chess");
-
-                main.variables.selectedpiece = from_id;
-                main.methods.moveoptions(piece_name); // populates legalMovesMap for this piece
-
-                let selectedpiece = { name: piece_name, id: from_id };
-                let target = { id: to_id, name: $("#" + to_id).attr("chess") };
-
-                main.methods.execute_action(selectedpiece, target); // handles move/capture/castle/en passant/promotion + endturn
+                // Backend returns squares in the same "x_y" DOM format the
+                // rest of the frontend uses, so this goes straight through
+                // the same execute_action path human moves use — meaning
+                // castling/en passant/promotion for the AI's moves are
+                // handled identically and correctly, with no separate code path.
+                main.methods.execute_action(data.from, data.to);
             })
             .catch((err) => {
                 console.error("Error connecting to Brain:", err);
                 $("#turn").html("Server Disconnected");
             });
-        },
-
-        // FIX (#1): was `else if ((main.variables.turn = "b"))` — an
-        // assignment, not a comparison. Only "worked" by accident because
-        // turn is never anything but "w"/"b".
-        endturn: function () {
-            if (main.variables.turn === "w") {
-                main.variables.turn = "b";
-                main.methods.togglehighlight(main.variables.highlighted);
-                main.variables.highlighted.length = 0;
-                main.variables.selectedpiece = "";
-                $("#turn").html("Black to Move");
-
-                let ai_enabled = $("#ai_toggle").is(":checked");
-                main.variables.ai_active = ai_enabled;
-
-                if (ai_enabled) {
-                    setTimeout(function () { main.methods.call_ai(); }, 600);
-                } else {
-                    $("#turn").addClass("turnhighlight");
-                    window.setTimeout(function () { $("#turn").removeClass("turnhighlight"); }, 1000);
-                }
-            } else if (main.variables.turn === "b") {
-                main.variables.turn = "w";
-                main.methods.togglehighlight(main.variables.highlighted);
-                main.variables.highlighted.length = 0;
-                main.variables.selectedpiece = "";
-                $("#turn").html("White to Move");
-                $("#turn").addClass("turnhighlight");
-                window.setTimeout(function () { $("#turn").removeClass("turnhighlight"); }, 1000);
-            }
         },
 
         togglehighlight: function (options) {
@@ -337,107 +237,6 @@ let main = {
         check_move: function (target_id) {
             return main.variables.highlighted.indexOf(target_id) != -1;
         },
-
-        execute_action: function (selectedpiece, target) {
-            // FIX (#5): reset en-passant tracking by default; it only gets
-            // set again below if this move is itself a pawn double-move.
-            main.variables.lastPawnDoubleMove = null;
-
-            // Because chess.js strictly validates checks and castling conditions for us,
-            // if target is a castling square, we know it's legally safe to execute.
-            if (selectedpiece.name == "w_king" || selectedpiece.name == "b_king") {
-                let t0 = (selectedpiece.name == "w_king");
-                let t1 = (selectedpiece.name == "b_king");
-                let t5 = target.id == "7_8"; let t6 = target.id == "7_1";
-                let t7 = target.id == "3_1"; let t8 = target.id == "3_8";
-
-                // White Kingside Castle
-                if (t0 && t6) {
-                    let k_position = "5_1"; let k_target = "7_1"; let r_position = "8_1"; let r_target = "6_1";
-                    main.variables.pieces["w_king"].position = "7_1"; main.variables.pieces["w_king"].moved = true;
-                    $("#" + k_position).html(""); $("#" + k_position).attr("chess", "null");
-                    $("#" + k_target).html(`<span class="piece" draggable="true" style="cursor: grab; display: block; width: 100%; height: 100%; font-size: 3rem; text-align: center;">${main.variables.pieces["w_king"].img}</span>`); $("#" + k_target).attr("chess", "w_king");
-                    main.variables.pieces["w_rook2"].position = "6_1"; main.variables.pieces["w_rook2"].moved = true;
-                    $("#" + r_position).html(""); $("#" + r_position).attr("chess", "null");
-                    $("#" + r_target).html(`<span class="piece" draggable="true" style="cursor: grab; display: block; width: 100%; height: 100%; font-size: 3rem; text-align: center;">${main.variables.pieces["w_rook2"].img}</span>`); $("#" + r_target).attr("chess", "w_rook2");
-                    main.methods.endturn();
-                    return;
-                }
-                // Black Kingside Castle
-                else if (t1 && t5) {
-                    let k_position = "5_8"; let k_target = "7_8"; let r_position = "8_8"; let r_target = "6_8";
-                    main.variables.pieces["b_king"].position = "7_8"; main.variables.pieces["b_king"].moved = true;
-                    $("#" + k_position).html(""); $("#" + k_position).attr("chess", "null");
-                    $("#" + k_target).html(`<span class="piece" draggable="true" style="cursor: grab; display: block; width: 100%; height: 100%; font-size: 3rem; text-align: center;">${main.variables.pieces["b_king"].img}</span>`); $("#" + k_target).attr("chess", "b_king");
-                    main.variables.pieces["b_rook2"].position = "6_8"; main.variables.pieces["b_rook2"].moved = true;
-                    $("#" + r_position).html(""); $("#" + r_position).attr("chess", "null");
-                    $("#" + r_target).html(`<span class="piece" draggable="true" style="cursor: grab; display: block; width: 100%; height: 100%; font-size: 3rem; text-align: center;">${main.variables.pieces["b_rook2"].img}</span>`); $("#" + r_target).attr("chess", "b_rook2");
-                    main.methods.endturn();
-                    return;
-                }
-                // White Queenside Castle
-                else if (t0 && t7) {
-                    let k_position = "5_1"; let k_target = "3_1"; let r_position = "1_1"; let r_target = "4_1";
-                    main.variables.pieces["w_king"].position = "3_1"; main.variables.pieces["w_king"].moved = true;
-                    $("#" + k_position).html(""); $("#" + k_position).attr("chess", "null");
-                    $("#" + k_target).html(`<span class="piece" draggable="true" style="cursor: grab; display: block; width: 100%; height: 100%; font-size: 3rem; text-align: center;">${main.variables.pieces["w_king"].img}</span>`); $("#" + k_target).attr("chess", "w_king");
-                    main.variables.pieces["w_rook1"].position = "4_1"; main.variables.pieces["w_rook1"].moved = true;
-                    $("#" + r_position).html(""); $("#" + r_position).attr("chess", "null");
-                    $("#" + r_target).html(`<span class="piece" draggable="true" style="cursor: grab; display: block; width: 100%; height: 100%; font-size: 3rem; text-align: center;">${main.variables.pieces["w_rook1"].img}</span>`); $("#" + r_target).attr("chess", "w_rook1");
-                    main.methods.endturn();
-                    return;
-                }
-                // Black Queenside Castle
-                else if (t1 && t8) {
-                    let k_position = "5_8"; let k_target = "3_8"; let r_position = "1_8"; let r_target = "4_8";
-                    main.variables.pieces["b_king"].position = "3_8"; main.variables.pieces["b_king"].moved = true;
-                    $("#" + k_position).html(""); $("#" + k_position).attr("chess", "null");
-                    $("#" + k_target).html(`<span class="piece" draggable="true" style="cursor: grab; display: block; width: 100%; height: 100%; font-size: 3rem; text-align: center;">${main.variables.pieces["b_king"].img}</span>`); $("#" + k_target).attr("chess", "b_king");
-                    main.variables.pieces["b_rook1"].position = "4_8"; main.variables.pieces["b_rook1"].moved = true;
-                    $("#" + r_position).html(""); $("#" + r_position).attr("chess", "null");
-                    $("#" + r_target).html(`<span class="piece" draggable="true" style="cursor: grab; display: block; width: 100%; height: 100%; font-size: 3rem; text-align: center;">${main.variables.pieces["b_rook1"].img}</span>`); $("#" + r_target).attr("chess", "b_rook1");
-                    main.methods.endturn();
-                    return;
-                }
-            }
-
-            // FIX (#5): look up the chess.js verbose move for this destination
-            // so we know if it's an en-passant capture and/or a promotion.
-            let moveInfo = main.variables.legalMovesMap[target.id];
-            let isEnPassant = !!(moveInfo && moveInfo.flags && moveInfo.flags.indexOf("e") !== -1);
-            let isPromotion = !!(moveInfo && moveInfo.flags && moveInfo.flags.indexOf("p") !== -1);
-
-            // FIX (#5): track pawn double-moves so the *next* move can see
-            // an en-passant target square in the FEN.
-            let movedPieceType = main.variables.pieces[selectedpiece.name].type;
-            let startRank = parseInt(selectedpiece.id.split("_")[1]);
-            let targetRank = parseInt(target.id.split("_")[1]);
-            if (movedPieceType.endsWith("pawn") && Math.abs(targetRank - startRank) === 2) {
-                main.variables.lastPawnDoubleMove = target.id;
-            }
-
-            // FIX (#5): en passant lands on an EMPTY square — the captured
-            // pawn sits beside it, not on it, so it has to be removed here.
-            if (isEnPassant) {
-                let targetParts = target.id.split("_");
-                let startParts = selectedpiece.id.split("_");
-                let capturedSquareId = targetParts[0] + "_" + startParts[1];
-                let capturedPieceName = $("#" + capturedSquareId).attr("chess");
-                if (capturedPieceName && capturedPieceName !== "null") {
-                    main.variables.pieces[capturedPieceName].captured = true;
-                    $("#" + capturedSquareId).html("");
-                    $("#" + capturedSquareId).attr("chess", "null");
-                }
-            }
-
-            // Standard Move or Capture
-            if (target.name === "null") {
-                main.methods.move(target, isPromotion);
-            } else {
-                main.methods.capture(target, isPromotion);
-            }
-            main.methods.endturn();
-        }
     },
 };
 
@@ -448,15 +247,15 @@ $(document).ready(function () {
     // 1. Pick up the piece
     $(document).on("dragstart", ".piece", function (e) {
         let parentCellId = $(this).parent().attr("id");
-        let pieceName = $(this).parent().attr("chess");
+        let pieceCode = $(this).parent().attr("chess"); // e.g. "wp"
 
-        if (pieceName.slice(0, 1) !== main.variables.turn) {
+        if (!pieceCode || pieceCode === "null" || pieceCode[0] !== main.variables.game.turn()) {
             e.preventDefault();
             return;
         }
 
         main.variables.selectedpiece = parentCellId;
-        main.methods.moveoptions(pieceName);
+        main.methods.moveoptions(parentCellId);
 
         e.originalEvent.dataTransfer.setData("text/plain", parentCellId);
         e.originalEvent.dataTransfer.effectAllowed = "move";
@@ -473,7 +272,6 @@ $(document).ready(function () {
         e.preventDefault();
 
         let targetId = $(this).attr("id");
-        let targetName = $(this).attr("chess");
         let startId = main.variables.selectedpiece;
 
         if (!startId || startId === targetId) {
@@ -484,9 +282,7 @@ $(document).ready(function () {
         }
 
         if (main.methods.check_move(targetId)) {
-            let selectedpiece = { name: $("#" + startId).attr("chess"), id: startId };
-            let target = { name: targetName, id: targetId };
-            main.methods.execute_action(selectedpiece, target);
+            main.methods.execute_action(startId, targetId);
         } else {
             main.methods.togglehighlight(main.variables.highlighted);
             main.variables.highlighted.length = 0;
@@ -496,25 +292,30 @@ $(document).ready(function () {
 
     // Fallback for simple clicks instead of drags
     $(".gamecell").click(function (e) {
-        var selectedpiece = { name: "", id: main.variables.selectedpiece };
-        var target = { name: $(this).attr("chess"), id: e.currentTarget.id };
+        let clickedId = e.currentTarget.id;
+        let clickedPiece = $(this).attr("chess"); // e.g. "wp" or "null"
+        let turn = main.variables.game.turn();
 
-        if (main.variables.selectedpiece == "") {
-            selectedpiece.name = $("#" + e.currentTarget.id).attr("chess");
-        } else {
-            selectedpiece.name = $("#" + main.variables.selectedpiece).attr("chess");
-        }
-
-        if (main.variables.selectedpiece == "" && target.name.slice(0, 1) == main.variables.turn) {
-            main.variables.selectedpiece = e.currentTarget.id;
-            main.methods.moveoptions($(this).attr("chess"));
-        } else if (main.variables.selectedpiece != "" && main.methods.check_move(target.id)) {
-            main.methods.execute_action(selectedpiece, target);
-        } else if (main.variables.selectedpiece != "" && target.name != "null" && target.id != selectedpiece.id && selectedpiece.name.slice(0, 1) == target.name.slice(0, 1)) {
+        if (main.variables.selectedpiece === "") {
+            // Nothing selected yet — select this square only if it holds
+            // a piece belonging to the side to move.
+            if (clickedPiece && clickedPiece !== "null" && clickedPiece[0] === turn) {
+                main.variables.selectedpiece = clickedId;
+                main.methods.moveoptions(clickedId);
+            }
+        } else if (main.methods.check_move(clickedId)) {
+            main.methods.execute_action(main.variables.selectedpiece, clickedId);
+        } else if (clickedPiece && clickedPiece !== "null" && clickedPiece[0] === turn) {
+            // Clicked a different one of your own pieces — reselect.
             main.methods.togglehighlight(main.variables.highlighted);
             main.variables.highlighted.length = 0;
-            main.variables.selectedpiece = target.id;
-            main.methods.moveoptions(target.name);
+            main.variables.selectedpiece = clickedId;
+            main.methods.moveoptions(clickedId);
+        } else {
+            // Clicked an illegal / empty / enemy square — deselect.
+            main.methods.togglehighlight(main.variables.highlighted);
+            main.variables.highlighted.length = 0;
+            main.variables.selectedpiece = "";
         }
     });
 

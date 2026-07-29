@@ -5,3 +5,4 @@ flask-cors==4.0.0
 python-chess==1.999
 numpy==1.26.4
 gunicorn==21.2.0
+chess
