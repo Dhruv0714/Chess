@@ -162,7 +162,7 @@ def evaluate_board(model, board, device: Union[torch.device, str]):
     return move_priors, value.item()
 
 
-def mcts_search(model, root_board, num_simulations=800, c_puct=1.5, device='cpu'):
+def mcts_search(model, root_board, num_simulations=600, c_puct=1.5, device='cpu'):
     root = MCTSNode(root_board.copy())
     move_priors, _ = evaluate_board(model, root.board, device)
     expand_node(root, move_priors)
@@ -202,7 +202,7 @@ def select_move(root, temperature=0.0):
         return np.random.choice(moves, p=probs)
 
 
-def play_with_mcts(model, board, num_simulations=800, device='cpu'):
+def play_with_mcts(model, board, num_simulations=600, device='cpu'):
     root = mcts_search(model, board, num_simulations=num_simulations, device=device)
     best_move = select_move(root, temperature=0.0)
 
@@ -251,7 +251,7 @@ def ai_move():
     if not legal_moves:
         return jsonify({"error": "No legal moves available"}), 400
 
-    num_simulations = int(data.get("num_simulations", 800))
+    num_simulations = int(data.get("num_simulations", 600))
     best_move = play_with_mcts(model, board, num_simulations=num_simulations, device=device)
 
     # Translate python-chess move back to JS coordinates for frontend animation
@@ -265,4 +265,4 @@ def ai_move():
     })
 
 if __name__ == '__main__':
-    app.run(port=5000, debug=True)
+    app.run(port=8000, debug=True)
