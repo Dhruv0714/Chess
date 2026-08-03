@@ -6,3 +6,4 @@ python-chess==1.999
 numpy==1.26.4
 gunicorn==21.2.0
 chess
+dotenv

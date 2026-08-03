@@ -1,5 +1,7 @@
 const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
-const API_URL = "https://b3a6-2405-201-100f-310a-f967-6dc1-b230-7045.ngrok-free.app/api/brain";
+//const API_URL = "https://b3a6-2405-201-100f-310a-f967-6dc1-b230-7045.ngrok-free.app/api/brain";
+const API_URL = import.meta.env.VITE_API_URL;
+
 
 // NOTE: this file assumes chess.js is loaded on the page BEFORE this script,
 // and that it's the classic 0.x API (in_checkmate, in_draw, game_over, etc.

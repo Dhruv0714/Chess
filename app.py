@@ -9,7 +9,7 @@ import math
 from typing import Union
 
 app = Flask(__name__)
-CORS(app) # Allows your JS frontend to talk to this backend
+CORS(app,resources={r"/*": {"origins": "http://localhost:5173"}}) # Allows your JS frontend to talk to this backend
 
 # --- 1. REBUILD THE BRAIN ARCHITECTURE ---
 class ResidualBlock(nn.Module):
@@ -122,12 +122,18 @@ def expand_node(node, move_priors):
     node.is_expanded = True
 
 
-def select_child(node, c_puct=1.5):
+def select_child(node, c_puct=1.5, fpu_reduction=0.1):
     best_score, best_move, best_child = -float('inf'), None, None
     sqrt_total = math.sqrt(node.visit_count)
+    parent_q = node.value() if node.visit_count > 0 else 0.0
 
     for move, child in node.children.items():
-        q = -child.value()   # negated: child's value is from the OPPONENT's perspective
+        if child.visit_count > 0:
+            q = -child.value()
+            if q == 1.0:
+                return move, child
+        else:
+            q = parent_q - fpu_reduction
         u = c_puct * child.prior * sqrt_total / (1 + child.visit_count)
         score = q + u
         if score > best_score:
@@ -162,9 +168,17 @@ def evaluate_board(model, board, device: Union[torch.device, str]):
     return move_priors, value.item()
 
 
-def mcts_search(model, root_board, num_simulations=600, c_puct=1.5, device='cpu'):
+def mcts_search(model, root_board, num_simulations=600, c_puct=1.5, add_noise=True, device='cpu'):
     root = MCTSNode(root_board.copy())
     move_priors, _ = evaluate_board(model, root.board, device)
+
+    if add_noise and move_priors:
+        alpha = 0.3  # Standard for Chess
+        epsilon = 0.25
+        noise = np.random.dirichlet([alpha] * len(move_priors))
+        for (move, p), n in zip(move_priors.items(), noise):
+            move_priors[move] = (1 - epsilon) * p + epsilon * n
+
     expand_node(root, move_priors)
 
     for _ in range(num_simulations):
@@ -209,7 +223,7 @@ def play_with_mcts(model, board, num_simulations=600, device='cpu'):
     print("NN+MCTS TOP 5 BEST MOVES")
     ranked = sorted(root.children.items(), key=lambda kv: kv[1].visit_count, reverse=True)
     for move, child in ranked[:5]:
-        print(f"  {move}: visits={child.visit_count}, Q={child.value():+.3f}, prior={child.prior:.3f}")
+        print(f"  {move}: visits={child.visit_count}, Q={-child.value():+.3f}, prior={child.prior:.3f}")
 
     return best_move
 

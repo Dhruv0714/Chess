@@ -1,0 +1,26 @@
+{
+  "name": "chess",
+  "version": "1.0.0",
+  "description": "Deep Learning Chess Engine...",
+  "main": "script.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Dhruv0714/Chess.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/Dhruv0714/Chess/issues"
+  },
+  "homepage": "https://github.com/Dhruv0714/Chess#readme",
+  "devDependencies": {
+    "vite": "^8.2.0"
+  }
+}
