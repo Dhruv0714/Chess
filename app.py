@@ -9,7 +9,7 @@ from chess_engine import ChessNet, play_with_mcts, square_to_js
 from chess_engine.terminal import print_colored
 
 app = Flask(__name__)
-CORS(app, resources={r"/*": {"origins": "http://127.0.0.1:5174"}})
+CORS(app, resources={r"/*": {"origins": {"http://127.0.0.1:5174", "https://chess-one-sigma.vercel.app"}}})
 
 MODEL_DIR = Path(__file__).resolve().parent / "models"
 
