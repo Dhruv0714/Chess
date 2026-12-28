@@ -2,11 +2,11 @@
   "name": "chess",
   "version": "1.0.0",
   "description": "Deep Learning Chess Engine...",
-  "main": "script.js",
+  "main": "frontend/script.js",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview"
+    "dev": "vite frontend --host 127.0.0.1 --port 5174",
+    "build": "vite build frontend",
+    "preview": "vite preview frontend"
   },
   "repository": {
     "type": "git",

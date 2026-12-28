@@ -4,6 +4,7 @@
     --dark-square: #739552;
     --bg-color: #302E2B;
     --text-main: #FFFFFF;
+    --square-size: min(60px, calc((100vw - 100px) / 8), calc((100vh - 145px) / 8));
 }
 
 html, body {
@@ -54,7 +55,7 @@ html, body {
 }
 
 .rank-label {
-    height: 60px;
+    height: var(--square-size);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -67,8 +68,8 @@ html, body {
 
 #game {
     display: grid;
-    grid-template-columns: repeat(8, 60px);
-    grid-template-rows: repeat(8, 60px);
+    grid-template-columns: repeat(8, var(--square-size));
+    grid-template-rows: repeat(8, var(--square-size));
     border-radius: 4px;
     overflow: hidden;
     border: 2px solid #403D39;
@@ -86,7 +87,7 @@ html, body {
 }
 
 .file-label {
-    width: 60px;
+    width: var(--square-size);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -94,16 +95,64 @@ html, body {
 
 /* --- SQUARES & PIECES --- */
 .gamecell {
-    width: 60px;
-    height: 60px;
+    width: var(--square-size);
+    height: var(--square-size);
     display: flex;
     justify-content: center;
     align-items: center;
-    font-size: 42px;
+    font-size: calc(var(--square-size) * 0.7);
     cursor: pointer;
     position: relative;
     user-select: none;
     color: #000;
+}
+
+.piece {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    align-items: center;
+    justify-content: center;
+    cursor: grab;
+}
+
+.piece.white {
+    --piece-outline: #292929;
+    --piece-detail: #6a6a6a;
+    --piece-eye: #171717;
+}
+
+.piece.black {
+    --piece-outline: #111111;
+    --piece-detail: #b8b8b8;
+    --piece-eye: #eeeeee;
+}
+
+.piece-shape {
+    width: 92%;
+    height: 92%;
+    overflow: visible;
+    filter: drop-shadow(0 1.5px 1.5px rgba(10, 10, 9, 0.32));
+}
+
+.piece-detail {
+    fill: none;
+    stroke: var(--piece-detail);
+    stroke-width: 1.2;
+    opacity: 0.68;
+}
+
+.piece-mane {
+    fill: none;
+    stroke: var(--piece-detail);
+    stroke-width: 1.15;
+    stroke-linecap: round;
+    opacity: 0.7;
+}
+
+.piece-eye {
+    fill: var(--piece-eye);
+    stroke: none;
 }
 
 .gamecell:not(.grey) {
@@ -140,7 +189,7 @@ html, body {
     justify-content: center;
     align-items: center;
     color: #000;
-    font-size: 42px;
+    font-size: calc(var(--square-size) * 0.7);
     transition: none !important;
 }
 
@@ -224,15 +273,19 @@ input:checked + .slider:before {
 }
 
 @media (max-width: 600px) {
-    #game, .rank-label, .file-label, .gamecell {
-        width: 45px; height: 45px; font-size: 32px;
-    }
-    #game {
-        grid-template-columns: repeat(8, 45px);
-        grid-template-rows: repeat(8, 45px);
-    }
     .controls-panel {
         flex-direction: column;
         gap: 15px;
+    }
+}
+
+@media (max-height: 500px) and (min-width: 400px) {
+    .app-container {
+        gap: 10px;
+    }
+
+    .controls-panel {
+        flex-direction: row;
+        gap: 12px;
     }
 }

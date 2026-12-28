@@ -1,6 +1,8 @@
+import { createPieceMarkup } from "./pieces.js";
+
 const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
 //const API_URL = "https://b3a6-2405-201-100f-310a-f967-6dc1-b230-7045.ngrok-free.app/api/brain";
-const API_URL = import.meta.env.VITE_API_URL;
+const API_URL = import.meta.env.VITE_API_URL || (isLocal ? "http://127.0.0.1:8000/api/brain" : "");
 
 
 // NOTE: this file assumes chess.js is loaded on the page BEFORE this script,
@@ -28,26 +30,21 @@ function algToCoords(alg) {
     return file + "_" + rank;
 }
 
-// Unicode glyphs for each color/piece-type, keyed the same way chess.js
-// reports them: color is 'w'/'b', type is 'p','n','b','r','q','k'.
-const PIECE_IMG = {
-    w: { k: "&#9812;", q: "&#9813;", r: "&#9814;", b: "&#9815;", n: "&#9816;", p: "&#9817;" },
-    b: { k: "&#9818;", q: "&#9819;", r: "&#9820;", b: "&#9821;", n: "&#9822;", p: "&#9823;" }
-};
-
 // --- MAIN GAME ENGINE ---
 let main = {
     variables: {
         selectedpiece: "",       // DOM coord id of the currently selected square, or ""
         highlighted: [],         // list of DOM coord ids currently highlighted as legal targets
         legalMovesMap: {},       // coordId -> verbose chess.js move object, for the currently selected piece
-        ai_active: false,
+        aiThinking: false,
+        moveInProgress: false,
+        gameOver: false,
         game: new Chess(),       // <-- the single source of truth for all board state now
     },
 
     methods: {
-        pieceHtml: function (img) {
-            return `<span class="piece" draggable="true" style="cursor: grab; display: block; width: 100%; height: 100%; font-size: 3rem; text-align: center;">${img}</span>`;
+        pieceHtml: function (color, type) {
+            return createPieceMarkup(color, type);
         },
 
         // Repaints every square from chess.js's board state. Because chess.js
@@ -64,8 +61,7 @@ let main = {
                     let rank = 8 - i;
                     let file = j + 1;
                     let coordId = file + "_" + rank;
-                    let img = PIECE_IMG[sq.color][sq.type];
-                    $("#" + coordId).html(main.methods.pieceHtml(img));
+                    $("#" + coordId).html(main.methods.pieceHtml(sq.color, sq.type));
                     // "chess" attribute now just encodes color+type, e.g. "wp", "bk".
                     // If any other code on the page reads this attribute expecting the
                     // old unique keys (e.g. "w_pawn3"), it will need updating too.
@@ -76,8 +72,18 @@ let main = {
 
         gamesetup: function () {
             main.variables.game = new Chess();
+            main.variables.aiThinking = false;
+            main.variables.moveInProgress = false;
+            main.variables.gameOver = false;
             main.methods.renderBoard();
             $("#turn").html("White to Move");
+        },
+
+        isInputLocked: function () {
+            return main.variables.gameOver
+                || main.variables.moveInProgress
+                || main.variables.aiThinking
+                || (main.variables.game.turn() === "b" && $("#ai_toggle").is(":checked"));
         },
 
         moveoptions: function (coordId) {
@@ -108,6 +114,9 @@ let main = {
             let startPos = $start.offset();
             let endPos = $end.offset();
 
+            $start.children(".piece").css("visibility", "hidden");
+            $end.children(".piece").css("visibility", "hidden");
+
             let $ghost = $('<div class="moving-piece">' + pieceHtmlStr + "</div>");
             $ghost.css({
                 position: "absolute",
@@ -133,14 +142,17 @@ let main = {
         //  - removes the captured pawn automatically on en passant
         //  - promotes automatically when promotion is specified
         // We just animate the moving piece, then repaint from chess.js state.
-        execute_action: function (fromCoordId, toCoordId) {
+        execute_action: function (fromCoordId, toCoordId, fromAI = false) {
+            if (
+                main.variables.gameOver
+                || main.variables.moveInProgress
+                || (!fromAI && main.methods.isInputLocked())
+            ) {
+                return;
+            }
+
             let fromAlg = coordsToAlg(fromCoordId);
             let toAlg = coordsToAlg(toCoordId);
-
-            let pieceCode = $("#" + fromCoordId).attr("chess"); // e.g. "wp"
-            let pieceImg = (pieceCode && pieceCode !== "null")
-                ? PIECE_IMG[pieceCode[0]][pieceCode[1]]
-                : "";
 
             let moveResult = main.variables.game.move({ from: fromAlg, to: toAlg, promotion: "q" });
             if (moveResult === null) {
@@ -151,9 +163,13 @@ let main = {
             main.methods.togglehighlight(main.variables.highlighted);
             main.variables.highlighted.length = 0;
             main.variables.selectedpiece = "";
+            main.variables.moveInProgress = true;
 
-            main.methods.animate_move(fromCoordId, toCoordId, main.methods.pieceHtml(pieceImg), function () {
+            let movingPiece = moveResult.promotion || moveResult.piece;
+            let pieceHtml = main.methods.pieceHtml(moveResult.color, movingPiece);
+            main.methods.animate_move(fromCoordId, toCoordId, pieceHtml, function () {
                 main.methods.renderBoard();
+                main.variables.moveInProgress = false;
                 main.methods.after_move();
             });
         },
@@ -165,6 +181,7 @@ let main = {
             let game = main.variables.game;
 
             if (game.game_over()) {
+                main.variables.gameOver = true;
                 if (game.in_checkmate()) {
                     let winner = game.turn() === "w" ? "Black" : "White";
                     alert(winner + " Wins by Checkmate!");
@@ -183,10 +200,12 @@ let main = {
             $("#turn").html(game.turn() === "w" ? "White to Move" : "Black to Move");
 
             if (game.turn() === "b") {
-                let ai_enabled = $("#ai_toggle").is(":checked");
-                main.variables.ai_active = ai_enabled;
-                if (ai_enabled) {
-                    setTimeout(function () { main.methods.call_ai(); }, 600);
+                if ($("#ai_toggle").is(":checked")) {
+                    setTimeout(function () {
+                        if ($("#ai_toggle").is(":checked") && game.turn() === "b") {
+                            main.methods.call_ai();
+                        }
+                    }, 600);
                     return;
                 }
             }
@@ -196,11 +215,28 @@ let main = {
         },
 
         call_ai: function () {
+            if (
+                main.variables.gameOver
+                || main.variables.moveInProgress
+                || main.variables.aiThinking
+                || main.variables.game.turn() !== "b"
+                || !$("#ai_toggle").is(":checked")
+            ) {
+                return;
+            }
+
+            if (!API_URL) {
+                console.error("AI API URL is not configured.");
+                $("#turn").html("AI API not configured");
+                return;
+            }
+
+            main.variables.aiThinking = true;
             $("#turn").html("AI is thinking...");
 
             let payload = {
                 fen: main.variables.game.fen(), // chess.js already tracks castling rights / en passant / move counters
-                num_simulations: 600
+                num_simulations: 1000
             };
 
             fetch(API_URL, {
@@ -208,25 +244,40 @@ let main = {
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(payload),
             })
-            .then((response) => response.json())
+            .then((response) => {
+                if (!response.ok) {
+                    throw new Error(`AI request failed with status ${response.status}`);
+                }
+                return response.json();
+            })
             .then((data) => {
                 if (data.winner) {
                     let label = data.winner === "draw" ? "Draw!" : (data.winner === "white" ? "White Wins!" : "Black Wins!");
+                    main.variables.gameOver = true;
+                    $("#turn").html(label);
                     alert(label);
                     return;
                 }
-                if (data.error) { console.log("Game Over or Error:", data.error); return; }
+                if (data.error) {
+                    throw new Error(data.error);
+                }
+                if (!data.from || !data.to) {
+                    throw new Error("AI response is missing move coordinates.");
+                }
 
                 // Backend returns squares in the same "x_y" DOM format the
                 // rest of the frontend uses, so this goes straight through
                 // the same execute_action path human moves use — meaning
                 // castling/en passant/promotion for the AI's moves are
                 // handled identically and correctly, with no separate code path.
-                main.methods.execute_action(data.from, data.to);
+                main.methods.execute_action(data.from, data.to, true);
             })
             .catch((err) => {
                 console.error("Error connecting to Brain:", err);
-                $("#turn").html("Server Disconnected");
+                $("#turn").html("AI unavailable");
+            })
+            .finally(() => {
+                main.variables.aiThinking = false;
             });
         },
 
@@ -248,6 +299,11 @@ $(document).ready(function () {
 
     // 1. Pick up the piece
     $(document).on("dragstart", ".piece", function (e) {
+        if (main.methods.isInputLocked()) {
+            e.preventDefault();
+            return;
+        }
+
         let parentCellId = $(this).parent().attr("id");
         let pieceCode = $(this).parent().attr("chess"); // e.g. "wp"
 
@@ -272,6 +328,7 @@ $(document).ready(function () {
     // 3. Drop the piece
     $(document).on("drop", ".gamecell", function (e) {
         e.preventDefault();
+        if (main.methods.isInputLocked()) return;
 
         let targetId = $(this).attr("id");
         let startId = main.variables.selectedpiece;
@@ -294,6 +351,8 @@ $(document).ready(function () {
 
     // Fallback for simple clicks instead of drags
     $(".gamecell").click(function (e) {
+        if (main.methods.isInputLocked()) return;
+
         let clickedId = e.currentTarget.id;
         let clickedPiece = $(this).attr("chess"); // e.g. "wp" or "null"
         let turn = main.variables.game.turn();
@@ -318,6 +377,17 @@ $(document).ready(function () {
             main.methods.togglehighlight(main.variables.highlighted);
             main.variables.highlighted.length = 0;
             main.variables.selectedpiece = "";
+        }
+    });
+
+    $("#ai_toggle").on("change", function () {
+        if (
+            $(this).is(":checked")
+            && main.variables.game.turn() === "b"
+            && !main.variables.moveInProgress
+            && !main.variables.aiThinking
+        ) {
+            main.methods.call_ai();
         }
     });
 
